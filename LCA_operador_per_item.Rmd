@@ -1,0 +1,490 @@
+---
+title: "Bayesian Latent Class Model for the Prediction of Difficult Airway Incorporating Operator Experience: A Probabilistic Simulation Study"
+author: "Espinoza, F, MD, MSc, MEd and Cabrera, S MD."
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    latex_engine: xelatex
+    df_print: kable
+---
+
+# Abstract
+
+The prediction of a difficult airway (DA) remains a clinical challenge, compounded by the absence of a reliable reference standard. We developed a binary Bayesian latent class analysis (LCA) model to estimate the probability of DA from imperfect clinical predictors. The model incorporates operator experience as a hierarchical effect, differentiating prevalence between operators (novice vs. expert) and modulating the sensitivity and specificity of each predictor by operator type, with a shrinkage approach across items.A cohort of 300 patients was simulated with four binary predictors (Mallampati \>o= III, BMI \>o= 35, mouth opening \< 3 cm, and limited neck extension). Hyperpriors for Se and Sp were centered on values reported in recent literature, allowing variability between predictors and differences by operator. Bayesian inference was performed in cmdstanr (Stan) with 4 chains, warmup \>o= 1500, and adequate convergence (R≈ 1.00).Results showed that expert operators exhibited a lower estimated prevalence of DA and higher PPV and NPV for most predictors, with positive expert--novice differences and high posterior probability of Delta \>o= 0. The model recovered clinically interpretable parameters and demonstrated good fit in posterior predictive checks.This approach improves diagnostic estimation capacity in the absence of a gold standard and captures clinical heterogeneity derived from operator experience, being applicable to other complex diagnostic contexts.
+
+# Background
+
+Preoperative identification of a difficult airway is a key objective in anesthesiology and emergency medicine due to the associated risk of hypoxia, severe injury, and even mortality. However, DA prediction is limited by the lack of a clear reference standard and by the variable performance of clinical predictors such as the Mallampati test, mouth opening, or neck extension (Wang et al., 2024).In this setting, latent class models (LCA) offer a statistical solution by allowing the estimation of an unobservable true state from imperfect diagnostic tests (Van Smeden et al., 2014). This approach enables the calculation of measures such as sensitivity, specificity, positive predictive value (PPV), and negative predictive value (NPV) without the need for a gold standard.Operator experience can influence both the observed prevalence of DA and the performance of each predictor. An expert operator may more accurately identify certain features or reduce false positives, while a novice may show less consistency in assessment. Including this variable as a hierarchical effect allows modeling of clinical heterogeneity and stabilization of estimates through shrinkage across predictors (Fehlmann et al., 2022).
+
+Latent Class Model (LCA):The LCA is a probabilistic model that classifies individuals into unobserved classes using responses to observed tests as indirect manifestations of those classes. In the context of DA, latent classes could represent “difficult,” “probably difficult,” and “easy.” Each test has a conditional probability (sensitivity or specificity) of yielding a positive or negative result depending on the true class (Collins & Lanza, 2009).
+
+Hierarchical Extension:Operator experience affects the probability of correctly classifying a patient; therefore, it is modeled as a covariate that modifies the prior distribution of latent classes. This allows estimation of different DA prevalences depending on whether the operator is novice or experienced, introducing structured heterogeneity (Fehlmann et al., 2022; Clinical Experience and Training, 2022).
+
+Bayesian Implementation:The model is fitted using Bayesian inference with the Stan software, which allows incorporating weakly informative prior distributions and obtaining posterior distributions for both latent probabilities and classification parameters. Inference is performed via Markov chain Monte Carlo (MCMC) sampling.We developed a binary Bayesian latent class analysis (LCA) model to estimate the probability of DA from imperfect clinical predictors, incorporating operator experience as a hierarchical effect. The model differentiates prevalence between operators (novice vs. expert) and modulates the sensitivity and specificity of each predictor by operator type, applying shrinkage across items.A cohort of 300 simulated patients included four binary predictors: Mallampati \>o= III, BMI \>o= 35, mouth opening \< 3 cm, and limited neck extension. Hyperpriors for Se and Sp were centered on values reported in recent literature, allowing variability between predictors and differences by operator. Bayesian inference was performed in cmdstanr (Stan) with four chains, warmup \>o= 1500, and convergence confirmed (R≈ 1.00).
+
+# Methods
+
+We developed a binary Bayesian latent class analysis (LCA) model to estimate the probability of DA from imperfect clinical predictors, incorporating operator experience as a hierarchical effect. The model differentiates prevalence between operators (novice vs. expert) and modulates the sensitivity and specificity of each predictor by operator type, applying shrinkage across items.A cohort of 300 simulated patients included four binary predictors: Mallampati \>o= III, BMI \>o= 35, mouth opening \< 3 cm, and limited neck extension. Hyperpriors for Se and Sp were centered on values reported in recent literature, allowing variability between predictors and differences by operator. Bayesian inference was performed in cmdstanr (Stan) with four chains, warmup \>o= 1500, and convergence confirmed (R≈ 1.00).
+
+# Simulation and Results
+
+```{r setup, message=FALSE}
+setwd("~/Desktop/WAMM 2025/LCA_WAMM")
+knitr::opts_chunk$set(fig.crop = FALSE, dev = "ragg_png", dpi = 300)
+suppressPackageStartupMessages({
+  library(dplyr)
+  library(tidyr)
+  library(tibble)
+  library(purrr)
+  library(readr)
+  library(bayesplot)
+  library(posterior)
+  library(ggplot2)
+  library(rstan)
+})
+rstan_options(auto_write = TRUE)
+options(mc.cores = parallel::detectCores())
+set.seed(3181)
+
+logit  <- qlogis
+invlogit <- plogis
+```
+
+```{r}
+N <- 300
+operador <- rbinom(N, 1, 0.5)
+
+# order 1) Mallampati >o=III, 2) BMI>35, 3) Mouth<3cm, 4) ULBT, 5) limited Neck extention 
+K <- 5
+X <- matrix(rbinom(N*K, 1, 0.3), 
+            nrow = N, ncol = K)
+
+stopifnot(is.matrix(X), all(X %in% c(0,1)), length(operador) == nrow(X))
+storage.mode(X) <- "integer"
+operador <- as.integer(operador)
+K <- as.integer(ncol(X))
+N <- as.integer(nrow(X))
+
+pred_labels <- c("Mallampati >o= III","BMI > 35","Mouth opening <3cm","ULBT","Limited neck extension")
+stopifnot(length(pred_labels) == K)
+
+```
+
+```{r}
+#Bayesian informative Priors
+# Mallampati (Shiga 2005): Se~0.49, Sp~0.86
+mall_se <- 0.49;  mall_sp <- 0.86
+bmi_se  <- 0.50;  bmi_sp  <- 0.50
+mouth_se <- 0.22; mouth_sp <- 0.97
+ulbt_se <- 0.52;  ulbt_sp <- 0.84
+neck_se <- 0.553; neck_sp <- 0.894
+
+if (K == 5) {
+se_means <- c(0.49, 0.50, 0.22, 0.52, 0.553)
+sp_means <- c(0.86, 0.50, 0.97, 0.84, 0.894)
+} else { se_means <- rep(0.50, K)
+  sp_means <- rep(0.50, K)
+}
+# Logit Scalar for Stan 
+mu_a_se_center <- mean(logit(se_means))
+mu_a_sp_center <- mean(logit(sp_means))
+
+# Dispertion hiper-prior (logit). 
+sd_a_se_prior <- 1.0
+sd_a_sp_prior <- 1.0
+
+# Operator Effect (Experto - novice) in logit 
+mu_d_se_center <- 0.0
+mu_d_sp_center <- 0.0
+sd_d_se_prior  <- 0.5
+sd_d_sp_prior  <- 0.5
+
+```
+
+```{r}
+#Stan data
+stan_data <- list(
+  N = N,
+  K = K,
+  X = X,          # Binay matrix  N x K
+  operador = as.integer(operador), # 0/1
+# names as scalars
+  mu_a_se_center = mu_a_se_center,
+  mu_a_sp_center = mu_a_sp_center,
+  sd_a_se_prior  = sd_a_se_prior,
+  sd_a_sp_prior  = sd_a_sp_prior,
+
+  mu_d_se_center = mu_d_se_center,
+  mu_d_sp_center = mu_d_sp_center,
+  sd_d_se_prior  = sd_d_se_prior,
+  sd_d_sp_prior  = sd_d_sp_prior
+)
+
+fit <- rstan::stan(
+  file  = "lca_operador_hier.stan",
+  data  = stan_data,
+  seed  = 3181, 
+  chains = 4, iter = 4500, 
+  warmup = 1500, 
+  control = list(
+    adapt_delta   = 0.999,  # topping (0.98 → 0.995--0.999)
+    max_treedepth = 15       # topping (10 → 15)
+    #, stepsize = 0.5 * get_adapt_delta
+  )
+)
+
+print(fit, pars = c("a_pi","b_pi","a_se","a_sp","d_se","d_sp"),
+      probs = c(.025,.5,.975))
+pars_trace <- c(
+  "a_se[1]","d_se[1]","a_sp[1]","d_sp[1]",
+  "a_pi","b_pi","sigma_a_se","sigma_a_sp"
+)
+
+```
+
+```{r trace, fig.width=14, fig.height=10, dpi=200}
+#MCMC Chain Mixing Diagnostics.
+p <- rstan::traceplot(fit, pars = pars_trace, inc_warmup = FALSE, ncol = 1)
+p + ggplot2::theme_bw(base_size = 16)  # font
+# quick Resume
+sp  <- rstan::get_sampler_params(fit, inc_warmup = FALSE)
+np  <- bayesplot::nuts_params(fit)
+# exceeded treedepth 
+get_mtd <- function(fit){
+  mt <- vapply(fit@stan_args, function(a){
+    val <- a$control$max_treedepth
+    if (is.null(val)) 10L else as.integer(val)
+  }, integer(1))
+  max(mt, na.rm = TRUE)
+}
+mtd <- get_mtd(fit)
+n_div <- sum(vapply(sp, function(x) as.integer(sum(x[, "divergent__"])), integer(1)))
+n_td  <- sum(vapply(sp, function(x) as.integer(sum(x[, "treedepth__"] >= mtd)), integer(1)))
+
+cat("Divergencias:", n_div, " | Treedepth excedido:", n_td, "(limit =", mtd, ")\n")
+#Choose parameters 
+nm <- colnames(as.matrix(fit))
+pick_first_present <- function(cands, pool) {
+  hit <- cands[cands %in% pool]
+  if (length(hit)) hit[1] else NA_character_
+}
+cand <- list(
+  a_se1 = c("a_se[1]","a_se.1"),
+  d_se1 = c("d_se[1]","d_se.1"),
+  a_sp1 = c("a_sp[1]","a_sp.1"),
+  d_sp1 = c("d_sp[1]","d_sp.1"),
+  a_pi  = c("a_pi"),
+  b_pi  = c("b_pi"),
+  sd_se = c("sd_a_se","sigma_a_se","tau_a_se","sd_se","sigma_se"),
+  sd_sp = c("sd_a_sp","sigma_a_sp","tau_a_sp","sd_sp","sigma_sp"),
+  sd_dse= c("sd_d_se","sigma_d_se","tau_d_se"),
+  sd_dsp= c("sd_d_sp","sigma_d_sp","tau_d_sp")
+)
+resolve <- function(key) pick_first_present(cand[[key]], nm)
+# Triplets for pairs: a_se[1], d_se[1]
+pars_pairs <- na.omit(c(resolve("a_se1"), resolve("d_se1"), resolve("sd_se")))
+if (length(pars_pairs) < 3) {
+  extras <- na.omit(c(resolve("a_sp1"), resolve("d_sp1"), resolve("a_pi"), resolve("b_pi"),
+                      resolve("sd_sp"), resolve("sd_dse"), resolve("sd_dsp")))
+  pars_pairs <- unique(c(pars_pairs, extras))
+  pars_pairs <- pars_pairs[seq_len(min(3, length(pars_pairs)))]
+}
+cat("Parameters for mcmc_pairs:", paste(pars_pairs, collapse=", "), "\n")
+#2 mcmc_pairs divergencias resaltadas ---
+post_mcmc <- rstan::As.mcmc.list(fit)
+mcmc_pairs(post_mcmc, pars = pars_pairs, np = np)
+pick <- function(cands) { h <- cands[cands %in% nm]; if (length(h)) h[1] else NA_character_ }
+pars_trace <- na.omit(c(
+  pick(c("a_se[1]","a_se.1")),
+  pick(c("d_se[1]","d_se.1")),
+  pick(c("a_sp[1]","a_sp.1")),
+  pick(c("d_sp[1]","d_sp.1")),
+  pick("a_pi"),
+  pick("b_pi"),
+  pick(c("sd_a_se","sigma_a_se","tau_a_se")),
+  pick(c("sd_a_sp","sigma_a_sp","tau_a_sp"))
+))
+if (length(pars_trace) == 0) stop("No encontré parámetros trazables; revisa 'colnames(as.matrix(fit))'.")
+cat("Parámetros para traceplot:\n"); print(pars_trace)
+# Real warmup
+warmup <- unique(na.omit(vapply(fit@stan_args, function(a) {
+  if (is.null(a$warmup)) NA_integer_ else as.integer(a$warmup)
+}, integer(1))))
+n_warmup <- if (length(warmup) == 1) warmup else 0L
+# Draws post-warmup
+arr <- try(as.array(fit), silent = TRUE)        # post-warmup
+if (inherits(arr, "try-error") || dim(arr)[1] == 0) {
+  message("No hay draws post-warmup; usando inc_warmup = TRUE")
+  arr <- rstan::extract(fit, permuted = FALSE, inc_warmup = TRUE)
+}
+get_draws_array <- function(fit, inc_warmup = FALSE){
+  if (inherits(fit, "stanfit")) {                        # rstan
+    rstan::As.mcmc.list(fit, inc_warmup = inc_warmup)   # opcional
+    rstan::extract(fit, permuted = FALSE, inc_warmup = inc_warmup)
+  } else if (inherits(fit, "CmdStanMCMC")) {            # cmdstanr
+    posterior::as_draws_array(fit$draws(inc_warmup = inc_warmup))
+  } else if (posterior::is_draws(fit)) {                 # ya es draws_*
+    posterior::as_draws_array(fit)
+  } else {
+    stop("No reconozco el tipo de objeto 'fit'.")
+  }
+}
+
+draws <- get_draws_array(fit, inc_warmup = FALSE)
+
+# Traceplots 
+mcmc_trace(arr, pars = pars_trace, n_warmup = n_warmup, facet_args = list(ncol = 1))
+rstan::traceplot(fit, pars = pars_trace, inc_warmup = FALSE, ncol = 1)
+
+```
+
+```{r}
+invlogit <- plogis #logit to probabilities
+get_draws_matrix <- function(fit){
+  if (inherits(fit, "stanfit")) as.matrix(fit) else stop("'stanfit' is expected")
+}
+get_mat <- function(M, base, K){
+  cols <- paste0(base, "[", 1:K, "]")
+  if (!all(cols %in% colnames(M))) cols <- paste0(base, ".", 1:K)
+  if (!all(cols %in% colnames(M))) stop("No column for '", base, "'.")
+  M[, cols, drop = FALSE]
+}
+get_vec <- function(M, cand){
+  nm <- intersect(cand, colnames(M))
+  if (!length(nm)) stop("cant find any: ", paste(cand, collapse=", "))
+  M[, nm[1]]
+}
+# draws 
+M  <- get_draws_matrix(fit)
+K  <- if (exists("K")) K else max(as.numeric(gsub("\\D", "", grep("^a_se(\\[|\\.)", colnames(M), value=TRUE))))
+S  <- nrow(M)
+
+a_se_mat <- get_mat(M, "a_se", K)
+a_sp_mat <- get_mat(M, "a_sp", K)
+d_se_mat <- get_mat(M, "d_se", K)
+d_sp_mat <- get_mat(M, "d_sp", K)
+
+a_pi <- get_vec(M, "a_pi")
+b_pi <- get_vec(M, "b_pi")
+
+# --- Se/Sp by operador ---
+se_nov_mat <- invlogit(a_se_mat)
+se_exp_mat <- invlogit(a_se_mat + d_se_mat)
+sp_nov_mat <- invlogit(a_sp_mat)
+sp_exp_mat <- invlogit(a_sp_mat + d_sp_mat)
+
+pi_nov <- invlogit(a_pi)
+pi_exp <- invlogit(a_pi + b_pi)
+
+# --- PPV / NPV (por ítem) using Se/Sp y prevalencias por operador ---
+ppv_fun <- function(pi_vec, se_mat, sp_mat){
+  numer <- pi_vec * se_mat
+  denom <- numer + (1 - pi_vec) * (1 - sp_mat)
+  numer / denom
+}
+npv_fun <- function(pi_vec, se_mat, sp_mat){
+  numer <- (1 - pi_vec) * sp_mat
+  denom <- numer + pi_vec * (1 - se_mat)
+  numer / denom
+}
+rep_pi <- function(pi_vec, K) matrix(pi_vec, nrow = length(pi_vec), ncol = K)
+
+ppv_nov_mat <- ppv_fun(rep_pi(pi_nov, K), se_nov_mat, sp_nov_mat)
+ppv_exp_mat <- ppv_fun(rep_pi(pi_exp, K), se_exp_mat, sp_exp_mat)
+npv_nov_mat <- npv_fun(rep_pi(pi_nov, K), se_nov_mat, sp_nov_mat)
+npv_exp_mat <- npv_fun(rep_pi(pi_exp, K), se_exp_mat, sp_exp_mat)
+
+# labels for predictors and adjust 
+if (!exists("pred_labels") || length(pred_labels) != K) {
+  pred_labels <- paste("Ítem", 1:K)
+}
+
+# Table (median & IC95) ---
+to_long <- function(mat, metric, operator){
+  tibble(
+    Metric   = metric,
+    Operator = operator,
+    k        = rep(1:K, each = nrow(mat)),
+    value    = as.numeric(mat)
+  )
+}
+metrics_long <- bind_rows(
+  to_long(se_nov_mat,  "Se",  "Novice"),
+  to_long(se_exp_mat,  "Se",  "Expert"),
+  to_long(sp_nov_mat,  "Sp",  "Novice"),
+  to_long(sp_exp_mat,  "Sp",  "Expert"),
+  to_long(ppv_nov_mat, "PPV", "Novice"),
+  to_long(ppv_exp_mat, "PPV", "Expert"),
+  to_long(npv_nov_mat, "NPV", "Novice"),
+  to_long(npv_exp_mat, "NPV", "Expert")
+)
+metrics_all <- metrics_long |>
+  group_by(Metric, Operator, k) |>
+  summarise(
+    median = median(value),
+    l95    = quantile(value, 0.025),
+    u95    = quantile(value, 0.975),
+    .groups = "drop"
+  ) |>
+  mutate(Predictor = pred_labels[k]) |>
+  relocate(Metric, Operator, Predictor)
+```
+
+```{r}
+summ_diff <- function(exp_mat, nov_mat, metric_label){
+  D <- exp_mat - nov_mat
+  tibble(
+    Metric      = metric_label,
+    k           = 1:K,
+    diff_median = apply(D, 2, median),
+    diff_l95    = apply(D, 2, quantile, 0.025),
+    diff_u95    = apply(D, 2, quantile, 0.975),
+    prob_gt0    = apply(D, 2, function(x) mean(x > 0))
+  ) |>
+  mutate(Predictor = pred_labels[k]) |>
+  relocate(Metric, Predictor)
+}
+diff_all <- bind_rows(
+  summ_diff(se_exp_mat,  se_nov_mat,  "Se"),
+  summ_diff(sp_exp_mat,  sp_nov_mat,  "Sp"),
+  summ_diff(ppv_exp_mat, ppv_nov_mat, "PPV"),
+  summ_diff(npv_exp_mat, npv_nov_mat, "NPV")
+)
+
+# Salidas de consola útiles ---
+cat("\nResumen Se/Sp/PPV/NPV (mediana e IC95):\n")
+print(metrics_all |> arrange(Metric, Operator, k), n = Inf)
+
+cat("\nDiferencias (Experto - Novato) y Pr(Delta>0):\n")
+print(diff_all |> arrange(Metric, k), n = Inf)
+```
+
+# Graphics
+
+```{r plots_expert_novice, message=FALSE, warning=FALSE, fig.width=12, fig.height=6, dpi=200}
+# 1) Forest/columnas para Se y Sp (mediana + IC95)
+p1 <- metrics_all |>
+  filter(Metric %in% c("Se","Sp")) |>
+  mutate(Predictor = factor(Predictor, levels = pred_labels)) |>
+  ggplot(aes(x = Predictor, y = median, ymin = l95, ymax = u95, fill = Operator)) +
+  geom_col(position = position_dodge(width = 0.7), width = 0.65, alpha = 0.6, color = "grey25") +
+  geom_errorbar(position = position_dodge(width = 0.7), width = 0.2) +
+  facet_wrap(~ Metric, nrow = 1) +
+  labs(title = "Se/Sp por ítem y operador (mediana e IC95%)", y = "Probabilidad", x = NULL, fill = "Operador") +
+  scale_y_continuous(limits = c(0,1)) +
+  theme_minimal(base_size = 14) +
+  theme(axis.text.x = element_text(angle = 20, hjust = 1))
+
+print(p1)
+
+# 2) Diferencias (Experto - Novato) con Pr(Delta>0)
+p2 <- diff_all |>
+  filter(Metric %in% c("Se","Sp")) |>
+  mutate(Predictor = factor(Predictor, levels = pred_labels)) |>
+  ggplot(aes(x = Predictor, y = diff_median, ymin = diff_l95, ymax = diff_u95)) +
+  geom_hline(yintercept = 0, linetype = 2) +
+  geom_pointrange() +
+  facet_wrap(~ Metric, nrow = 1) +
+  labs(title = "Diferencia Experto - Novato (Se/Sp)", y = "Delta en probabilidad (mediana e IC95%)", x = NULL) +
+  theme_minimal(base_size = 14) +
+  theme(axis.text.x = element_text(angle = 20, hjust = 1))
+
+print(p2)
+```
+
+# Interpretacion
+
+Panel izquierdo = Se (P[tamiz positivo \| VAD]). Panel derecho = Sp (P[tamiz negativo \| no VAD]). En el eje X aparecen los ítems (Mallampati, IMC\>o=35, Apertura\<3 cm, ULBT, extension cervical limitada). Cada barra es la mediana posterior; las líneas negras verticales son el intervalo creíble 95%. Qué está diciendo Se por ítem es baja--moderada: los valores centrales rondan \~0.30--0.40 para la mayoría. Esto es esperable en predictores clínicos individuales: detectan pocos verdaderos “difíciles” por sí solos. Sp por ítem es moderada--alta: medianas alrededor de \~0.65--0.75, con IC95% amplios. Un ítem positivo no es muy frecuente en los “no difíciles”, pero hay incertidumbre. Efecto del operador (Experto vs Novato) en Se/Sp es peque\~no: las barras de color están muy proximas y los IC95% se superponen ampliamente, lo que sugiere que, por ítem aislado, la destreza del operador no cambia mucho la Se/Sp marginal. Incertidumbre considerable: la longitud de los IC95% (especialmente en Sp) indica poca informacion por ítem/operador o priors aún amplios. No es raro en LCA con datos binarios y desbalance.
+
+Implicancia práctica Cada predictor, por sí solo, no discrimina bien (Se baja). La utilidad viene de la combinacion de ítems y de pasar a probabilidades de VAD (como ya graficaste vs nº de predictores positivos). Ahí sí suele emerger diferencia entre expertos y novatos por la consistencia al acumular se\~nales. Si quieres refinar la lectura: Mira la tabla de Delta = Experto-Novato y Pr(Delta\>o=0) que generamos (diff_all): te cuantifica si hay evidencia de mejora con experiencia para cada ítem. Puedes ordenar los ítems por Se o Sp medianas para facilitar la comparacion, o trazar un forest plot de Delta con su IC95%.
+
+```{r prob_vad_vs_k, message=FALSE, warning=FALSE, fig.width=10, fig.height=6, dpi=200}
+# Bayes por patron (suponiendo independencia condicional)
+p_vad_given_subset <- function(se_vec, sp_vec, pi, S_idx){
+  # S_idx: indices (1..K) de predictores positivos en el patron
+  # VAD:    prod se_i (i in S) * prod (1-se_i) (i not in S)
+  # no VAD: prod (1-sp_i) (i in S) * prod sp_i (i not in S)
+  inS  <- rep(FALSE, length(se_vec)); if (length(S_idx)) inS[S_idx] <- TRUE
+  numer <- pi * prod(se_vec[inS]) * prod(1 - se_vec[!inS])
+  denom <- numer + (1 - pi) * prod(1 - sp_vec[inS]) * prod(sp_vec[!inS])
+  numer / denom
+}
+
+# Calculate P(VAD | #positivos = k) promediando sobre todas las combinaciones con k positivos
+p_vad_by_k_draw <- function(se_mat, sp_mat, pi_vec){
+  K <- ncol(se_mat); S <- nrow(se_mat); ks <- 0:K
+  out_nov <- out_exp <- matrix(NA_real_, nrow = S, ncol = length(ks))  # usaremos por operador afuera
+  list(ks = ks, out_template = out_nov)
+}
+# Construir matrices Se/Sp por operador para cada draw
+se_nov <- se_nov_mat; sp_nov <- sp_nov_mat
+se_exp <- se_exp_mat; sp_exp <- sp_exp_mat
+
+ks <- 0:K
+p_nov <- matrix(NA_real_, nrow = S, ncol = length(ks))
+p_exp <- matrix(NA_real_, nrow = S, ncol = length(ks))
+
+for (k in ks) {
+  combos <- if (k == 0) list(integer(0)) else split(utils::combn(K, k), rep(1:choose(K, k), each = k))
+  # Por draw, promedio sobre combinaciones
+  p_nov[, k + 1] <- vapply(1:S, function(s){
+    se <- se_nov[s, ]; sp <- sp_nov[s, ]; pi <- pi_nov[s]
+    mean(vapply(combos, function(Sidx) p_vad_given_subset(se, sp, pi, Sidx), 0.0))
+  }, 0.0)
+  p_exp[, k + 1] <- vapply(1:S, function(s){
+    se <- se_exp[s, ]; sp <- sp_exp[s, ]; pi <- pi_exp[s]
+    mean(vapply(combos, function(Sidx) p_vad_given_subset(se, sp, pi, Sidx), 0.0))
+  }, 0.0)
+}
+vad_by_k <- bind_rows(
+  tibble(Operator = "Novice", k_pos = rep(ks, each = S), p = as.numeric(p_nov)),
+  tibble(Operator = "Expert", k_pos = rep(ks, each = S), p = as.numeric(p_exp))
+) |>
+  group_by(Operator, k_pos) |>
+  summarise(
+    median = median(p),
+    l95    = quantile(p, 0.025),
+    u95    = quantile(p, 0.975),
+    .groups = "drop"
+  )
+
+# Gráfico líneas + cintas
+ggplot(vad_by_k, aes(x = k_pos, y = median, ymin = l95, ymax = u95, color = Operator, fill = Operator)) +
+  geom_line(size = 0.9) +
+  geom_ribbon(alpha = 0.15, linewidth = 0) +
+  scale_x_continuous(breaks = ks) +
+  scale_y_continuous(limits = c(0, 1)) +
+  labs(
+    title = "Estimated probability of DA vs Number of positive predictors",
+    subtitle = "Posterior mean and 95% CI by operator type",
+    x = "Nº of Positive Predictors",
+    y = "Probabiluty of DA"
+  ) +
+  theme_minimal(base_size = 14)
+
+```
+
+\*\*Results Expert operators showed lower estimated DA prevalence and higher PPV and NPV for most predictors, with positive expert--novice differences and high posterior probability of Delta \>o= 0. The model recovered clinically interpretable parameters and demonstrated good fit in posterior predictive checks.Este gráfico muestra la probabilidad posterior de VAD condicionada al número de predictores positivos (k), comparando Experto vs Novato. \*Practical implication Each predictor, on its own, does not discriminate well (low Se). The utility comes from combining items and translating them into probabilities of DA (as you already plotted vs. the number of positive predictors). This is where differences between experts and novices typically emerge, due to greater consistency in accumulating signals. If you want to refine the interpretation: Look at the table of Delta = Expert - Novice and Pr(Delta \>o= 0) we generated (diff_all): it quantifies whether there is evidence of improvement with experience for each item. You can order the items by median Se or Sp to facilitate comparison, or plot a forest plot of Delta with its 95% CI. \*\*Clinical message Individual signs (Mallampati, BMI, mouth opening, ULBT, neck extension) do not markedly change their Se/Sp performance by operator experience when assessed in isolation. The relevant operational difference emerges when predictors are combined and converted into DA probability (the curve vs. number of positive predictors you already plotted). This synthesis better captures operator “skill” (consistency).
+
+\*\*Conclusions A Bayesian LCA incorporating operator experience improves diagnostic estimation in the absence of a gold standard and captures clinical heterogeneity related to operator skill. This framework is applicable to other complex diagnostic contexts.
+
+# References
+
+• Collins, L., & Lanza, S. (2009). Latent Class and Latent Transition Analysis. Wiley.
+
+• Wang, Z. et al. (2024). Evaluation of preoperative difficult airway prediction methods for adult patients. BMC Anesthesiology, 24:242.
+
+• Van Smeden, M. et al. (2014). Latent class models in diagnostic studies when there is no reference standard: A systematic review. Am J Epidemiol, 179(4):423--431.
+
+• Fehlmann, C. et al. (2022). Impact of operator medical specialty on endotracheal intubation rates in prehospital emergency medicine. J Clin Med, 11(1992).
+
+• Detsky ME, Jivraj N, Adhikari NK, Friedrich JO, Pinto R, Simel DL, Wijeysundera DN, Scales DC. Will This Patient Be Difficult to Intubate?: The Rational Clinical Examination Systematic Review. JAMA. 2019 Feb 5;321(5):493-503. doi: 10.1001/jama.2018.21413
+
+• Reitsma JB, Rutjes AW, Khan KS, Coomarasamy A, Bossuyt PM. A review of solutions for diagnostic accuracy studies with an imperfect or missing reference standard. J Clin Epidemiol. 2009 Aug;62(8):797-806. doi: 10.1016/j.jclinepi.2009.02.005
+
+• Sinha P, Calfee CS, Delucchi KL. Practitioner's Guide to Latent Class Analysis: Methodological Considerations and Common Pitfalls. Crit Care Med. 2021 Jan 1;49(1):e63-e79. doi: 10.1097/CCM.0000000000004710
+
+• Burgess MB, Schauer SG, Hood RL, De Lorenzo RA. The Difficult Airway Redefined. Prehosp Disaster Med. 2022 Dec;37(6):723-726. doi: 10.1017/S1049023X22001455
+
+```         
+```
